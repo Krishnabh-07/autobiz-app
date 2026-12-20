@@ -1,4 +1,4 @@
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel, ConfigDict, EmailStr
 from typing import Optional, List
 from datetime import datetime, date
 from decimal import Decimal
@@ -46,8 +46,7 @@ class GymResponse(BaseModel):
     subscription_plan: Optional[str] = "monthly"
     created_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 class PlatformSubscriptionStatus(BaseModel):
     gym_id: int
@@ -96,8 +95,7 @@ class MemberResponse(BaseModel):
     is_active: bool
     created_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 # --- Lead Schemas ---
@@ -131,8 +129,7 @@ class LeadResponse(BaseModel):
     notes: Optional[str] = None
     created_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 class SlotInfo(BaseModel):
     slot: str
@@ -169,8 +166,7 @@ class PaymentResponse(BaseModel):
     notes: Optional[str] = None
     created_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 class CustomerPaymentConfirm(BaseModel):
     phone: str
@@ -203,7 +199,7 @@ class StaffCreate(BaseModel):
     phone: str
     email: Optional[str] = None
     role: Optional[str] = "trainer" # owner, manager, receptionist, trainer
-    password: Optional[str] = "staff123"
+    password: str
 
 class StaffResponse(BaseModel):
     id: int
@@ -215,8 +211,22 @@ class StaffResponse(BaseModel):
     is_active: bool
     created_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
+
+
+class StaffLoginRequest(BaseModel):
+    identifier: str  # email or phone
+    password: str
+
+
+class StaffTokenResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    staff_id: int
+    staff_name: str
+    role: str
+    gym_id: int
+    business_name: str
 
 
 # --- Attendance & QR Schemas ---
@@ -237,8 +247,7 @@ class AttendanceResponse(BaseModel):
     method: str
     notes: Optional[str] = None
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 # --- Invoice Schemas ---
@@ -269,8 +278,7 @@ class InvoiceResponse(BaseModel):
     payment_mode: str
     created_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 # --- Service Plans Schemas ---
@@ -291,8 +299,7 @@ class ServicePlanResponse(BaseModel):
     is_active: bool
     created_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 # --- AI Engine & Business OS Schemas ---
@@ -351,8 +358,7 @@ class AuditLogResponse(BaseModel):
     ip_address: str
     created_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 # --- Reviews & Reputation Schemas ---
@@ -375,8 +381,7 @@ class ReviewResponse(BaseModel):
     is_google_shared: bool
     created_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 # --- Booking Slot Schemas ---
@@ -397,8 +402,7 @@ class BookingSlotResponse(BaseModel):
     is_active: bool
     created_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 # --- Multi-Branch Schemas ---
@@ -427,8 +431,6 @@ class BranchResponse(BaseModel):
     state: Optional[str] = None
     district: Optional[str] = None
     city: Optional[str] = None
-    state: Optional[str] = None
-    district: Optional[str] = None
     address_line: Optional[str] = None
     pincode: Optional[str] = None
     upi_id: Optional[str] = None
@@ -438,8 +440,7 @@ class BranchResponse(BaseModel):
     total_revenue: Optional[float] = 0.0
     pending_revenue: Optional[float] = 0.0
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 class BulkSubscriptionRequest(BaseModel):
     owner_email: str
@@ -468,8 +469,7 @@ class TimelineEventResponse(BaseModel):
     amount: Optional[Decimal] = None
     created_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 class DocumentCreate(BaseModel):
     member_id: Optional[int] = None
@@ -488,8 +488,7 @@ class DocumentResponse(BaseModel):
     notes: Optional[str] = None
     created_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 # --- Customer Self-Booking Schemas ---
 

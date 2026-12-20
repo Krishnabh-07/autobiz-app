@@ -8,6 +8,8 @@ _current_dir = os.path.dirname(os.path.abspath(__file__))
 if _current_dir not in sys.path:
     sys.path.insert(0, _current_dir)
 
+import hmac
+import logging
 from fastapi import APIRouter, Depends, HTTPException, Header
 from sqlalchemy.orm import Session
 from sqlalchemy import func
@@ -16,15 +18,27 @@ from decimal import Decimal
 import models
 from database import get_db
 
+logger = logging.getLogger("admin")
 router = APIRouter(prefix="/superadmin", tags=["Super Admin God Mode"])
 
 # --- Super Admin Secret Key (Set SUPER_ADMIN_KEY env var in production!) ---
-SUPER_ADMIN_KEY = os.environ.get("SUPER_ADMIN_KEY", "krishnabh_god_mode_2024_secret")
+_ENV = os.environ.get("ENVIRONMENT", "development").lower()
+SUPER_ADMIN_KEY = os.environ.get("SUPER_ADMIN_KEY", "").strip()
+if _ENV == "production" and not SUPER_ADMIN_KEY:
+    raise RuntimeError("SUPER_ADMIN_KEY environment variable must be set in production!")
+if not SUPER_ADMIN_KEY:
+    logger.warning("SUPER_ADMIN_KEY not set — Super Admin endpoints are locked until configured.")
 PLATFORM_FEE_PER_MONTH = 1500  # Rs per business per month
 
 
-def verify_admin(x_admin_key: str = Header(None)):
-    if x_admin_key != SUPER_ADMIN_KEY:
+def verify_admin(x_admin_key: Optional[str] = Header(None)):
+    expected = os.environ.get("SUPER_ADMIN_KEY", "").strip() or SUPER_ADMIN_KEY
+    if not expected:
+        raise HTTPException(
+            status_code=503,
+            detail="Super Admin key is not configured on the server."
+        )
+    if not x_admin_key or not hmac.compare_digest(x_admin_key.encode("utf-8"), expected.encode("utf-8")):
         raise HTTPException(status_code=403, detail="Access Denied. Invalid Super Admin Key.")
     return True
 
@@ -238,8 +252,13 @@ def update_subscription(
     gym.subscription_start = date.today()
     gym.subscription_end = date.today() + timedelta(days=days)
     if status == "active" and gym.payment_status != "verified":
+        plan_prices = {
+            "monthly": Decimal("1500.00"),
+            "quarterly": Decimal("4000.00"),
+            "yearly": Decimal("14400.00"),
+        }
         gym.payment_status = "verified"
-        gym.payment_amount = gym.payment_amount or (Decimal("1500.00") if plan == "monthly" else Decimal("4000.00"))
+        gym.payment_amount = gym.payment_amount or plan_prices.get(plan, Decimal("1500.00"))
         gym.payment_date = date.today()
     db.commit()
     db.refresh(gym)
@@ -437,3 +456,70 @@ def bulk_activate_owner_branches(owner_email: str, days: int = 30, db: Session =
         "message": f"Successfully activated {len(gyms)} branches for {days} days.", 
         "branches_updated": len(gyms)
     }
+
+
+# --- 10. GOD MODE: Pending Owner Bulk/Registration Payment Approvals ---
+@router.get("/bulk-payments/pending")
+def list_pending_bulk_payments(db: Session = Depends(get_db), _=Depends(verify_admin)):
+    rows = db.query(models.BulkSubscriptionPayment).filter(
+        models.BulkSubscriptionPayment.status == "pending"
+    ).order_by(models.BulkSubscriptionPayment.created_at.desc()).all()
+    return [
+        {
+            "id": r.id,
+            "owner_email": r.owner_email,
+            "total_branches": r.total_branches,
+            "total_amount": float(r.total_amount),
+            "utr_number": r.utr_number,
+            "notes": r.notes,
+            "created_at": str(r.created_at) if r.created_at else None,
+        }
+        for r in rows
+    ]
+
+
+@router.post("/bulk-payments/{payment_id}/approve")
+def approve_bulk_payment(payment_id: int, days: int = 30, db: Session = Depends(get_db), _=Depends(verify_admin)):
+    from datetime import date, timedelta
+    row = db.query(models.BulkSubscriptionPayment).filter(
+        models.BulkSubscriptionPayment.id == payment_id
+    ).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Payment submission not found")
+
+    gyms = db.query(models.Gym).filter(
+        (models.Gym.owner_email == row.owner_email) | (models.Gym.email == row.owner_email)
+    ).all()
+    row.status = "verified"
+    today = date.today()
+    for gym in gyms:
+        gym.subscription_status = "active"
+        gym.payment_status = "verified"
+        gym.payment_date = today
+        gym.subscription_start = today
+        gym.subscription_end = today + timedelta(days=days)
+    db.commit()
+    return {
+        "status": "success",
+        "message": f"Approved payment #{payment_id} and activated {len(gyms)} branch(es) for {days} days.",
+        "branches_updated": len(gyms)
+    }
+
+
+@router.post("/bulk-payments/{payment_id}/reject")
+def reject_bulk_payment(payment_id: int, db: Session = Depends(get_db), _=Depends(verify_admin)):
+    row = db.query(models.BulkSubscriptionPayment).filter(
+        models.BulkSubscriptionPayment.id == payment_id
+    ).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Payment submission not found")
+
+    row.status = "rejected"
+    gyms = db.query(models.Gym).filter(
+        (models.Gym.owner_email == row.owner_email) | (models.Gym.email == row.owner_email)
+    ).all()
+    for gym in gyms:
+        if gym.payment_utr == row.utr_number:
+            gym.payment_status = "rejected"
+    db.commit()
+    return {"status": "success", "message": f"Rejected payment #{payment_id}."}

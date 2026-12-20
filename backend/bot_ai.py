@@ -64,7 +64,7 @@ def generate_with_gemini(prompt: str, fallback_func, *args, **kwargs) -> str:
         try:
             client = genai.Client(api_key=api_key)
             response = client.models.generate_content(
-                model='gemini-2.5-flash',
+                model=os.getenv("GEMINI_MODEL", "gemini-2.5-flash"),
                 contents=prompt,
                 config=types.GenerateContentConfig(
                     temperature=0.7,

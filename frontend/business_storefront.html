@@ -248,11 +248,17 @@
 
         async function loadStorefrontData() {
             try {
-                const res = await fetch(`/businesses/explore?search=${bizId}`);
-                const list = await res.json();
-                if (list.length > 0) {
-                    currentBiz = list[0];
+                let res = await fetch(`/public/businesses/${encodeURIComponent(bizId)}`);
+                if (res.ok) {
+                    currentBiz = await res.json();
                 } else {
+                    const searchRes = await fetch(`/businesses/explore?search=${encodeURIComponent(bizId)}`);
+                    const list = searchRes.ok ? await searchRes.json() : [];
+                    if (list.length > 0) {
+                        currentBiz = list[0];
+                    }
+                }
+                if (!currentBiz) {
                     currentBiz = {
                         name: "Titan Fitness & Health Studio",
                         owner_name: "Dr. Sharma",
@@ -302,7 +308,7 @@
             resBox.innerText = "Booking session slot...";
 
             try {
-                const res = await fetch('/leads/capture', {
+                const res = await fetch('/leads/create', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
@@ -313,9 +319,14 @@
                         source: 'storefront'
                     })
                 });
-                resBox.innerHTML = `🎉 <b>Booking Confirmed!</b> WhatsApp confirmation pass dispatched to +${phone}.`;
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) {
+                    resBox.innerText = data.detail || 'Could not confirm booking. Please try another slot.';
+                    return;
+                }
+                resBox.innerText = `Booking Confirmed! WhatsApp confirmation pass dispatched to +${phone}.`;
             } catch (err) {
-                resBox.innerHTML = `Error: ${err.message}`;
+                resBox.innerText = `Error: ${err.message}`;
             }
         }
 

@@ -265,8 +265,8 @@ document.addEventListener('DOMContentLoaded', () => {
         </div>
 
         <div class="text-left">
-            <label class="block text-[11px] font-semibold text-gray-300 mb-1">UPI Ref / UTR No. (Optional)</label>
-            <input type="text" id="payUtr" placeholder="e.g. 423891029384" class="w-full px-3.5 py-2 rounded-xl bg-black/50 border border-white/10 text-xs text-white outline-none focus:border-emerald-400">
+            <label class="block text-[11px] font-semibold text-gray-300 mb-1">UPI Ref / UTR No. (Required for verification)</label>
+            <input type="text" id="payUtr" required minlength="6" placeholder="e.g. 423891029384" class="w-full px-3.5 py-2 rounded-xl bg-black/50 border border-white/10 text-xs text-white outline-none focus:border-emerald-400">
         </div>
 
         <button onclick="confirmPayment()" id="btnConfirmPay" class="btn-gradient w-full py-3.5 rounded-xl font-bold text-slate-950 text-sm shadow-lg shadow-emerald-500/20">
@@ -278,15 +278,21 @@ document.addEventListener('DOMContentLoaded', () => {
 <script>
     lucide.createIcons();
     const phone = localStorage.getItem('member_phone');
+    const memberToken = localStorage.getItem('member_token') || '';
+    const authHeaders = memberToken ? { 'Authorization': 'Bearer ' + memberToken } : {};
     let currentGymData = null;
     let selectedPlan = '';
     let selectedPlanAmount = 0;
 
-    if (!phone) { window.location.href = '/explore.html'; }
+    if (!phone || !memberToken) { window.location.href = '/explore.html'; }
 
     async function loadProfile() {
         try {
-            const res = await fetch('/auth/member/status/' + encodeURIComponent(phone));
+            const res = await fetch('/auth/member/status/' + encodeURIComponent(phone), { headers: authHeaders });
+            if (res.status === 401 || res.status === 403) {
+                logout();
+                return;
+            }
             if (!res.ok) throw new Error('status ' + res.status);
             const data = await res.json();
             document.getElementById('loadingState').classList.add('hidden');
@@ -371,15 +377,16 @@ document.addEventListener('DOMContentLoaded', () => {
         try {
             const res = await fetch('/payments/customer-confirm', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: { 'Content-Type': 'application/json', ...authHeaders },
                 body: JSON.stringify(payload)
             });
+            const data = await res.json().catch(() => ({}));
             if (res.ok) {
                 closePayment();
-                alert('🎉 Payment Confirmed! Your Digital Member Access Pass is now active.');
+                alert(data.message || 'Payment reference submitted! Waiting for owner verification.');
                 loadProfile();
             } else {
-                alert('Payment verification failed. Please try again or contact the owner.');
+                alert(data.detail || 'Payment submission failed. Please enter a valid UTR or contact the owner.');
             }
         } catch (err) {
             alert('Network error while confirming payment.');

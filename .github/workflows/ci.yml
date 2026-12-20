@@ -1,0 +1,26 @@
+name: AutoBiz AI CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: |
+          pip install --upgrade pip
+          pip install -r requirements.txt pytest
+      - name: Run security and smoke tests
+        env:
+          ENABLE_SCHEDULER: "false"
+          ENVIRONMENT: "development"
+          SECRET_KEY: "ci_test_jwt_secret_key_for_pytest_only"
+          SUPER_ADMIN_KEY: "ci_test_superadmin_key_only"
+        run: pytest -v tests/test_security.py

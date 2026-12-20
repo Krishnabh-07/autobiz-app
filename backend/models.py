@@ -307,3 +307,56 @@ class BulkSubscriptionPayment(Base):
     status = Column(String(20), default="pending") # pending, verified, rejected
     notes = Column(String(500), nullable=True)
     created_at = Column(DateTime, default=func.now())
+
+
+class InboundWebhookMessage(Base):
+    __tablename__ = "inbound_webhook_messages"
+
+    id = Column(Integer, primary_key=True, index=True)
+    message_id = Column(String(128), unique=True, index=True, nullable=False)
+    phone_number_id = Column(String(50), nullable=True)
+    sender_phone = Column(String(20), index=True, nullable=True)
+    message_type = Column(String(30), default="text")
+    status = Column(String(30), default="received") # received, processing, processed, ignored, failed
+    # Phase 2.3.3 / 2.4 / 2.5 — Tenant resolution & processing fields
+    gym_id = Column(Integer, ForeignKey("gyms.id"), nullable=True)
+    resolution_status = Column(String(30), default="pending")  # pending, resolved, unresolved, ambiguous, untrusted_lead
+    resolution_method = Column(String(30), nullable=True)       # TAG, PHONE, DEDICATED_NUMBER, UNRESOLVED
+    text_body = Column(Text, nullable=True)
+    error_message = Column(Text, nullable=True)
+    retry_count = Column(Integer, default=0, nullable=False)
+    received_at = Column(DateTime, default=func.now(), nullable=False)
+    processed_at = Column(DateTime, nullable=True)
+
+
+class WhatsAppDispatchLog(Base):
+    __tablename__ = "whatsapp_dispatch_logs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    gym_id = Column(Integer, ForeignKey("gyms.id"), nullable=True, index=True)
+    to_phone = Column(String(20), index=True, nullable=False)
+    sender = Column(String(150), default="AutoBiz AI")
+    channel = Column(String(30), default="channel_2", index=True)
+    message = Column(Text, nullable=False)
+    status = Column(String(60), default="automated_background_dispatched")
+    created_at = Column(DateTime, default=func.now(), nullable=False)
+
+
+class SentReminder(Base):
+    __tablename__ = "sent_reminders"
+
+    id = Column(Integer, primary_key=True, index=True)
+    reminder_key = Column(String(180), unique=True, index=True, nullable=False)
+    gym_id = Column(Integer, ForeignKey("gyms.id"), nullable=True)
+    channel = Column(String(30), default="channel_2")
+    target_phone = Column(String(20), nullable=False)
+    sent_date = Column(Date, default=func.current_date(), nullable=False)
+    created_at = Column(DateTime, default=func.now(), nullable=False)
+
+
+class RateLimitEvent(Base):
+    __tablename__ = "rate_limit_events"
+
+    id = Column(Integer, primary_key=True, index=True)
+    limit_key = Column(String(200), index=True, nullable=False)
+    created_at = Column(DateTime, default=func.now(), index=True, nullable=False)

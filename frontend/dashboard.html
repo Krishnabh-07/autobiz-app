@@ -865,6 +865,9 @@
                         <tr><td class="p-4 text-center text-gray-500" colspan="5">Loading audit logs...</td></tr>
                     </tbody>
                 </table>
+            </div>
+        </div>
+
         <!-- TAB 13: MY BRANCHES -->
         <div id="tabContent-branches" class="hidden space-y-6">
             <div class="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
@@ -1159,7 +1162,8 @@
             <form onsubmit="submitAddStaff(event)" class="space-y-3">
                 <input type="text" id="staffName" required placeholder="Staff Full Name" class="w-full px-4 py-2.5 rounded-xl bg-black/50 border border-white/10 text-xs text-white outline-none">
                 <input type="tel" id="staffPhone" required placeholder="Phone Number" class="w-full px-4 py-2.5 rounded-xl bg-black/50 border border-white/10 text-xs text-white outline-none">
-                <input type="email" id="staffEmail" placeholder="Email" class="w-full px-4 py-2.5 rounded-xl bg-black/50 border border-white/10 text-xs text-white outline-none">
+                <input type="email" id="staffEmail" placeholder="Email (for staff login)" class="w-full px-4 py-2.5 rounded-xl bg-black/50 border border-white/10 text-xs text-white outline-none">
+                <input type="password" id="staffPassword" required minlength="6" placeholder="Temporary Password (min 6 chars)" class="w-full px-4 py-2.5 rounded-xl bg-black/50 border border-white/10 text-xs text-white outline-none">
                 <select id="staffRole" class="w-full px-4 py-2.5 rounded-xl bg-slate-900 border border-white/10 text-xs text-white outline-none">
                     <option value="manager">Manager (All except Delete Business)</option>
                     <option value="receptionist">Receptionist (Check-in &amp; Bookings)</option>
@@ -1255,6 +1259,22 @@
         function closeModal(id) { document.getElementById(id).classList.add('hidden'); document.getElementById(id).classList.remove('flex'); }
         function logout() { localStorage.clear(); window.location.href = '/'; }
 
+        // --- Centralized API Helper: Consistent Auth Headers + 401/403 Handling ---
+        async function apiFetch(path, options = {}) {
+            const tok = localStorage.getItem('auth_token') || localStorage.getItem('autobiz_token') || token;
+            const headers = {
+                'Authorization': `Bearer ${tok}`,
+                ...(options.headers || {})
+            };
+            const res = await fetch(path, { ...options, headers });
+            if (res.status === 401 || res.status === 403) {
+                localStorage.clear();
+                window.location.href = '/index.html';
+                throw new Error('Session expired');
+            }
+            return res;
+        }
+
         function openMobileSidebar() {
             document.querySelector('aside').classList.add('open');
             document.getElementById('mobileSidebarOverlay').style.display = 'block';
@@ -1287,7 +1307,7 @@
         async function loadDashboardData() {
             document.getElementById('loadingOverlay').style.display = 'flex';
             try {
-                const res = await fetch('/gyms/me/dashboard', {
+                const res = await apiFetch('/gyms/me/dashboard', {
                     headers: { 'Authorization': `Bearer ${token}` }
                 });
 
@@ -1304,6 +1324,7 @@
                 // 1. Sync Business Profile
                 currentTenantId = data.business.id;
                 currentTenantName = data.business.name;
+                window.lastDashboardBusinessEmail = data.business.email || '';
                 localStorage.setItem('business_id', data.business.id);
                 localStorage.setItem('business_name', data.business.name);
                 localStorage.setItem('business_type', data.business.business_type);
@@ -1406,17 +1427,28 @@
                     `).join('') || '<tr><td class="p-3 text-center text-gray-500">No inquiries yet</td></tr>';
                 }
 
-                // 6. Payments Table
+                // 6. Payments Table (with Approve/Reject actions for pending customer UPI submissions)
                 const pBody = document.getElementById('paymentsTableBody');
-                pBody.innerHTML = data.payments.length ? data.payments.map(p => `
+                pBody.innerHTML = data.payments.length ? data.payments.map(p => {
+                    const st = (p.payment_status || 'completed').toLowerCase();
+                    const statusBadge = st === 'completed'
+                        ? '<span class="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[9px] font-bold uppercase ml-1">PAID</span>'
+                        : st === 'rejected'
+                            ? '<span class="px-2 py-0.5 rounded bg-red-500/20 text-red-300 text-[9px] font-bold uppercase ml-1">REJECTED</span>'
+                            : '<span class="px-2 py-0.5 rounded bg-yellow-500/20 text-yellow-300 text-[9px] font-bold uppercase ml-1">PENDING</span>';
+                    const pendingActions = st === 'pending' ? `
+                        <button onclick="reviewCustomerPayment(${p.id}, 'approve')" class="px-2 py-1 rounded-lg bg-emerald-500/20 text-emerald-300 text-[10px] font-bold mr-1">Approve</button>
+                        <button onclick="reviewCustomerPayment(${p.id}, 'reject')" class="px-2 py-1 rounded-lg bg-yellow-500/20 text-yellow-300 text-[10px] font-bold mr-1">Reject</button>
+                    ` : '';
+                    return `
                     <tr>
-                        <td class="p-3.5 font-bold text-emerald-400">₹${p.amount.toLocaleString('en-IN')}</td>
+                        <td class="p-3.5 font-bold text-emerald-400">₹${p.amount.toLocaleString('en-IN')}${statusBadge}</td>
                         <td class="p-3.5"><span class="px-2 py-0.5 rounded bg-white/10 text-[10px]">${p.payment_mode}</span></td>
                         <td class="p-3.5 text-gray-400">${p.payment_date || 'Today'}</td>
                         <td class="p-3.5 text-gray-500">${p.notes || '-'}</td>
-                        <td class="p-3.5 text-right"><button onclick="deletePayment(${p.id})" class="px-2 py-1 rounded-lg bg-red-500/20 text-red-300 text-[10px] font-bold">Delete</button></td>
-                    </tr>
-                `).join('') : '<tr><td colspan="5" class="p-4 text-center text-gray-500">No payments recorded yet.</td></tr>';
+                        <td class="p-3.5 text-right whitespace-nowrap">${pendingActions}<button onclick="deletePayment(${p.id})" class="px-2 py-1 rounded-lg bg-red-500/20 text-red-300 text-[10px] font-bold">Delete</button></td>
+                    </tr>`;
+                }).join('') : '<tr><td colspan="5" class="p-4 text-center text-gray-500">No payments recorded yet.</td></tr>';
 
                 // 7. SaaS License Banner - Updated for Payment-at-Registration flow
                 const sub = data.subscription;
@@ -1428,7 +1460,7 @@
                 const renewBtn = banner.querySelector('button');
                 
                 // Update plan title with selected plan
-                const planLabels = { 'monthly': 'Monthly (₹1,500)', 'quarterly': 'Quarterly (₹4,000)', 'yearly': 'Yearly (₹15,000)' };
+                const planLabels = { 'monthly': 'Monthly (₹1,500)', 'quarterly': 'Quarterly (₹4,000)', 'yearly': 'Yearly (₹14,400)' };
                 planTitle.innerText = `AutoBiz Pro • ${planLabels[sub.selected_plan] || 'Monthly (₹1,500)'}`;
                 
                 // Handle all subscription + payment states
@@ -1479,9 +1511,11 @@
                 }
                 renewBtn.style.display = 'flex';
 
-                // 8. Load WhatsApp Bot History
+                // 8. Load Owner-Scoped WhatsApp Bot History
                 try {
-                    const logRes = await fetch('/whatsapp/dispatch-history?channel=channel_2');
+                    const logRes = await apiFetch('/whatsapp/my-dispatch-history?channel=channel_2', {
+                        headers: { 'Authorization': `Bearer ${token}` }
+                    });
                     if (logRes.ok) {
                         const logs = await logRes.json();
                         const logContainer = document.getElementById('aiAutoLogList');
@@ -1520,7 +1554,7 @@
             resBox.innerText = "🤖 AutoBiz AI calculating real-time database metrics...";
 
             try {
-                const res = await fetch('/ai/query', {
+                const res = await apiFetch('/ai/query', {
                     method: 'POST',
                     headers: {
                         'Content-Type': 'application/json',
@@ -1539,7 +1573,7 @@
         async function loadAiInsights() {
             try {
                 // 1. Daily Report
-                const repRes = await fetch('/ai/daily-report', { headers: { 'Authorization': `Bearer ${token}` } });
+                const repRes = await apiFetch('/ai/daily-report', { headers: { 'Authorization': `Bearer ${token}` } });
                 if (repRes.ok) {
                     const rep = await repRes.json();
                     document.getElementById('aiDailyGreeting').innerText = rep.greeting;
@@ -1552,7 +1586,7 @@
                 }
 
                 // 2. Churn Risk Table
-                const insRes = await fetch('/ai/insights', { headers: { 'Authorization': `Bearer ${token}` } });
+                const insRes = await apiFetch('/ai/insights', { headers: { 'Authorization': `Bearer ${token}` } });
                 if (insRes.ok) {
                     const ins = await insRes.json();
                     const churnBody = document.getElementById('churnRiskTableBody');
@@ -1579,7 +1613,7 @@
             const discount = parseInt(document.getElementById('offerDiscount').value) || 20;
 
             try {
-                const res = await fetch('/ai/generate-offer', {
+                const res = await apiFetch('/ai/generate-offer', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
                     body: JSON.stringify({ theme: theme, discount_pct: discount })
@@ -1611,9 +1645,9 @@
             resBox.innerText = "Verifying customer pass...";
 
             try {
-                const res = await fetch('/attendance/check-in', {
+                const res = await apiFetch('/attendance/check-in', {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
                     body: JSON.stringify({ phone: phone, method: "QR" })
                 });
                 const data = await res.json();
@@ -1631,7 +1665,7 @@
 
         async function loadTodayAttendance() {
             try {
-                const res = await fetch('/attendance/today', { headers: { 'Authorization': `Bearer ${token}` } });
+                const res = await apiFetch('/attendance/today', { headers: { 'Authorization': `Bearer ${token}` } });
                 const list = await res.json();
                 document.getElementById('todayCheckInCount').innerText = `${list.length} Checked In Today`;
 
@@ -1652,7 +1686,7 @@
         // --- Invoices ---
         async function loadInvoices() {
             try {
-                const res = await fetch('/invoices', { headers: { 'Authorization': `Bearer ${token}` } });
+                const res = await apiFetch('/invoices', { headers: { 'Authorization': `Bearer ${token}` } });
                 const list = await res.json();
                 const tbody = document.getElementById('invoicesTableBody');
                 tbody.innerHTML = list.length ? list.map(inv => `
@@ -1680,7 +1714,7 @@
             const mode = document.getElementById('invMode').value;
 
             try {
-                const res = await fetch('/invoices/generate', {
+                const res = await apiFetch('/invoices/generate', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
                     body: JSON.stringify({
@@ -1705,7 +1739,8 @@
 
         async function viewInvoiceReceipt(invId) {
             try {
-                const res = await fetch(`/invoices/${invId}`);
+                const res = await apiFetch(`/invoices/${invId}`, { headers: { 'Authorization': `Bearer ${token}` } });
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
                 const data = await res.json();
                 document.getElementById('rcptInvNum').innerText = data.invoice_number;
                 document.getElementById('rcptDate').innerText = data.date;
@@ -1724,7 +1759,7 @@
         // --- Staff RBAC ---
         async function loadStaffList() {
             try {
-                const res = await fetch('/staff', { headers: { 'Authorization': `Bearer ${token}` } });
+                const res = await apiFetch('/staff', { headers: { 'Authorization': `Bearer ${token}` } });
                 const list = await res.json();
                 const tbody = document.getElementById('staffTableBody');
                 tbody.innerHTML = list.length ? list.map(s => `
@@ -1746,16 +1781,19 @@
             const name = document.getElementById('staffName').value;
             const phone = document.getElementById('staffPhone').value;
             const email = document.getElementById('staffEmail').value;
+            const password = document.getElementById('staffPassword').value;
             const role = document.getElementById('staffRole').value;
 
             try {
-                const res = await fetch('/staff', {
+                const res = await apiFetch('/staff', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
-                    body: JSON.stringify({ full_name: name, phone: phone, email: email, role: role })
+                    body: JSON.stringify({ full_name: name, phone: phone, email: email || null, password: password, role: role })
                 });
-                if (!res.ok) throw new Error("Failed to add staff");
+                const d = await res.json().catch(() => ({}));
+                if (!res.ok) throw new Error(d.detail || "Failed to add staff");
                 showToast(`Staff member ${name} (${role}) added!`, "success");
+                document.getElementById('staffPassword').value = '';
                 closeModal('addStaffModal');
                 loadStaffList();
             } catch (err) {
@@ -1766,7 +1804,7 @@
         async function deleteStaff(staffId) {
             if (!confirm("Are you sure you want to remove this staff member?")) return;
             try {
-                await fetch(`/staff/${staffId}`, { method: 'DELETE', headers: { 'Authorization': `Bearer ${token}` } });
+                await apiFetch(`/staff/${staffId}`, { method: 'DELETE', headers: { 'Authorization': `Bearer ${token}` } });
                 showToast("Staff member removed", "success");
                 loadStaffList();
             } catch (e) {
@@ -1786,7 +1824,7 @@
             };
 
             try {
-                const res = await fetch('/gyms/me', {
+                const res = await apiFetch('/gyms/me', {
                     method: 'PATCH',
                     headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
                     body: JSON.stringify(payload)
@@ -1811,7 +1849,7 @@
             };
 
             try {
-                const res = await fetch('/members/add', {
+                const res = await apiFetch('/members/add', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
                     body: JSON.stringify(payload)
@@ -1832,7 +1870,7 @@
             openModal('timelineModal');
             
             try {
-                const res = await fetch(`/members/${memberId}/timeline`, { headers: { 'Authorization': `Bearer ${token}` } });
+                const res = await apiFetch(`/members/${memberId}/timeline`, { headers: { 'Authorization': `Bearer ${token}` } });
                 if (!res.ok) throw new Error("Failed to load timeline");
                 const events = await res.json();
                 
@@ -1894,7 +1932,7 @@
         async function loadMemberDocs(memberId) {
             const container = document.getElementById('docsContainer');
             try {
-                const res = await fetch(`/documents?member_id=${memberId}`, { headers: { 'Authorization': `Bearer ${token}` } });
+                const res = await apiFetch(`/documents?member_id=${memberId}`, { headers: { 'Authorization': `Bearer ${token}` } });
                 if (!res.ok) throw new Error("Failed to load documents");
                 const docs = await res.json();
                 
@@ -1930,7 +1968,7 @@
                 title: document.getElementById('docTitleInput').value
             };
             try {
-                const res = await fetch('/documents/upload', {
+                const res = await apiFetch('/documents/upload', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
                     body: JSON.stringify(payload)
@@ -1964,7 +2002,7 @@
             };
 
             try {
-                const res = await fetch(`/members/${id}`, {
+                const res = await apiFetch(`/members/${id}`, {
                     method: 'PATCH',
                     headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
                     body: JSON.stringify(payload)
@@ -1981,7 +2019,7 @@
         async function deleteMember(id) {
             if (!confirm("Are you sure you want to delete this customer record?")) return;
             try {
-                await fetch(`/members/${id}`, { method: 'DELETE', headers: { 'Authorization': `Bearer ${token}` } });
+                await apiFetch(`/members/${id}`, { method: 'DELETE', headers: { 'Authorization': `Bearer ${token}` } });
                 showToast("Customer deleted", "success");
                 loadDashboardData();
             } catch (err) {
@@ -1992,7 +2030,7 @@
         async function deleteLead(id) {
             if (!confirm("Delete this lead?")) return;
             try {
-                await fetch(`/leads/${id}`, { method: 'DELETE', headers: { 'Authorization': `Bearer ${token}` } });
+                await apiFetch(`/leads/${id}`, { method: 'DELETE', headers: { 'Authorization': `Bearer ${token}` } });
                 showToast("Lead removed", "success");
                 loadDashboardData();
             } catch (err) {
@@ -2002,7 +2040,7 @@
 
         async function markTrialCompleted(id) {
             try {
-                await fetch(`/leads/${id}/status`, {
+                await apiFetch(`/leads/${id}/status`, {
                     method: 'PATCH',
                     headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
                     body: JSON.stringify({ status: "completed" })
@@ -2025,7 +2063,7 @@
             };
 
             try {
-                const res = await fetch('/payments/create', {
+                const res = await apiFetch('/payments/create', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
                     body: JSON.stringify(payload)
@@ -2045,8 +2083,25 @@
         async function deletePayment(id) {
             if (!confirm("Delete this payment record?")) return;
             try {
-                await fetch(`/payments/${id}`, { method: 'DELETE', headers: { 'Authorization': `Bearer ${token}` } });
+                await apiFetch(`/payments/${id}`, { method: 'DELETE', headers: { 'Authorization': `Bearer ${token}` } });
                 showToast("Payment record deleted", "success");
+                loadDashboardData();
+            } catch (err) {
+                showToast(err.message, "error");
+            }
+        }
+
+        async function reviewCustomerPayment(id, action) {
+            const label = action === 'approve' ? 'approve and activate member pass' : 'reject';
+            if (!confirm(`Are you sure you want to ${label} for payment #${id}?`)) return;
+            try {
+                const res = await apiFetch(`/payments/${id}/${action}`, {
+                    method: 'POST',
+                    headers: { 'Authorization': `Bearer ${token}` }
+                });
+                const d = await res.json().catch(() => ({}));
+                if (!res.ok) throw new Error(d.detail || `Failed to ${action} payment`);
+                showToast(d.message || `Payment ${action}d!`, action === 'approve' ? 'success' : 'info');
                 loadDashboardData();
             } catch (err) {
                 showToast(err.message, "error");
@@ -2072,8 +2127,8 @@ let saasSelectedPlan = 'monthly';
             const modal = document.getElementById('saasRenewModal');
             const sub = window.lastDashboardSubscription; // We'll store this from loadDashboardData
             
-            const planLabels = { 'monthly': 'Monthly (₹1,500/mo)', 'quarterly': 'Quarterly (₹4,000/3mo)', 'yearly': 'Yearly (₹15,000/yr)' };
-            const planPrices = { 'monthly': 1500, 'quarterly': 4000, 'yearly': 15000 };
+            const planLabels = { 'monthly': 'Monthly (₹1,500/mo)', 'quarterly': 'Quarterly (₹4,000/3mo)', 'yearly': 'Yearly (₹14,400/yr)' };
+            const planPrices = { 'monthly': 1500, 'quarterly': 4000, 'yearly': 14400 };
             
             if (saasRenewStep === 'select') {
                 modal.innerHTML = `
@@ -2106,9 +2161,9 @@ let saasSelectedPlan = 'monthly';
                             <div onclick="selectSaasPlan('yearly')" id="plan-yearly" class="plan-option p-3 rounded-xl border-2 border-white/10 bg-white/5 cursor-pointer transition">
                                 <div class="flex justify-between items-center">
                                     <span class="font-bold text-white">Yearly</span>
-                                    <span class="text-yellow-400 font-bold">₹15,000/yr</span>
+                                    <span class="text-yellow-400 font-bold">₹14,400/yr</span>
                                 </div>
-                                <div class="text-xs text-gray-400 text-left mt-1">Best value - Save ₹3,000</div>
+                                <div class="text-xs text-gray-400 text-left mt-1">Best value - Save ₹3,600</div>
                             </div>
                         </div>
                         
@@ -2188,7 +2243,7 @@ let saasSelectedPlan = 'monthly';
 
             try {
                 // Step 1: Select plan
-                const selectRes = await fetch('/billing/select-plan', {
+                const selectRes = await apiFetch('/billing/select-plan', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
                     body: JSON.stringify({ plan: saasSelectedPlan })
@@ -2196,11 +2251,11 @@ let saasSelectedPlan = 'monthly';
                 const selectData = await selectRes.json();
                 if (!selectRes.ok) throw new Error(selectData.detail || 'Plan selection failed');
 
-                // Step 2: Verify payment
-                const verifyRes = await fetch('/billing/verify-payment', {
+                // Step 2: Submit payment UTR for admin verification
+                const verifyRes = await apiFetch('/billing/verify-payment', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
-                    body: JSON.stringify({ utr_number: utr, plan: saasSelectedPlan, amount: selectData.amount })
+                    body: JSON.stringify({ gym_id: parseInt(currentTenantId), utr_number: utr, amount: selectData.amount })
                 });
                 const verifyData = await verifyRes.json();
                 if (!verifyRes.ok) throw new Error(verifyData.detail || 'Payment verification failed');
@@ -2271,7 +2326,7 @@ let saasSelectedPlan = 'monthly';
 
         async function loadNotifications() {
             try {
-                const res = await fetch('/notifications/unread', { headers: { 'Authorization': `Bearer ${token}` } });
+                const res = await apiFetch('/notifications/unread', { headers: { 'Authorization': `Bearer ${token}` } });
                 if (!res.ok) return;
                 const data = await res.json();
                 const badge = document.getElementById('notifBadge');
@@ -2309,7 +2364,7 @@ let saasSelectedPlan = 'monthly';
             if (!body) return;
             body.innerHTML = '<tr><td class="p-4 text-center text-gray-500" colspan="5">Loading...</td></tr>';
             try {
-                const res = await fetch('/audit-logs', { headers: { 'Authorization': `Bearer ${token}` } });
+                const res = await apiFetch('/audit-logs', { headers: { 'Authorization': `Bearer ${token}` } });
                 const logs = await res.json();
                 if (!logs.length) {
                     body.innerHTML = '<tr><td class="p-4 text-center text-gray-500" colspan="5">No audit events yet. Actions (payments, edits, deletions) will appear here.</td></tr>';
@@ -2350,7 +2405,7 @@ let saasSelectedPlan = 'monthly';
             grid.innerHTML = '<div class="glass-card p-4 rounded-2xl col-span-2 text-center text-gray-400 text-xs">Loading...</div>';
 
             try {
-                const res = await fetch('/reviews', { headers: { 'Authorization': `Bearer ${token}` } });
+                const res = await apiFetch('/reviews', { headers: { 'Authorization': `Bearer ${token}` } });
                 const reviews = await res.json();
 
                 if (!reviews.length) {
@@ -2411,7 +2466,7 @@ let saasSelectedPlan = 'monthly';
             grid.innerHTML = '<div class="glass-card p-5 rounded-2xl text-center text-gray-400 text-xs col-span-3">Loading batches...</div>';
 
             try {
-                const res = await fetch('/bookings/today', { headers: { 'Authorization': `Bearer ${token}` } });
+                const res = await apiFetch('/bookings/today', { headers: { 'Authorization': `Bearer ${token}` } });
                 const slots = await res.json();
 
                 if (!slots.length) {
@@ -2489,7 +2544,7 @@ let saasSelectedPlan = 'monthly';
             btn.disabled = true;
             btn.innerText = 'Setting up your dashboard...';
             try {
-                const res = await fetch('/gyms/me/onboarding', {
+                const res = await apiFetch('/gyms/me/onboarding', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
                     body: JSON.stringify({
@@ -2538,7 +2593,7 @@ let saasSelectedPlan = 'monthly';
             if (!tbody) return;
             const tok = localStorage.getItem('autobiz_token');
             try {
-                const res = await fetch('/owner/branches', { headers: { 'Authorization': 'Bearer ' + tok } });
+                const res = await apiFetch('/owner/branches', { headers: { 'Authorization': 'Bearer ' + tok } });
                 const branches = await res.json();
                 
                 // populate analytics branch filter
@@ -2564,9 +2619,9 @@ let saasSelectedPlan = 'monthly';
                             <div class="font-bold text-white">${b.name}</div>
                             <div class="text-[10px] text-gray-400">${b.address_line || ''}, ${b.city || ''}, ${b.state || ''} ${b.pincode ? '- ' + b.pincode : ''}</div>
                         </td>
-                        <td class="p-3.5 text-cyan-300 font-bold">${b.members_count || 0}</td>
-                        <td class="p-3.5 text-emerald-400 font-bold">₹${(b.revenue || 0).toLocaleString('en-IN')}</td>
-                        <td class="p-3.5 font-bold ${b.pending > 0 ? 'text-red-400' : 'text-gray-500'}">₹${(b.pending || 0).toLocaleString('en-IN')}</td>
+                        <td class="p-3.5 text-cyan-300 font-bold">${b.total_members || 0}</td>
+                        <td class="p-3.5 text-emerald-400 font-bold">₹${(b.total_revenue || 0).toLocaleString('en-IN')}</td>
+                        <td class="p-3.5 font-bold ${(b.pending_revenue || 0) > 0 ? 'text-red-400' : 'text-gray-500'}">₹${(b.pending_revenue || 0).toLocaleString('en-IN')}</td>
                         <td class="p-3.5">
                             <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${b.subscription_status === 'active' ? 'bg-emerald-500/20 text-emerald-300' : 'bg-red-500/20 text-red-300'}">
                                 ${(b.subscription_status || 'trial').toUpperCase()}
@@ -2586,11 +2641,14 @@ let saasSelectedPlan = 'monthly';
             if (!branchId || branchId === 'current') return;
             const tok = localStorage.getItem('autobiz_token');
             try {
-                const res = await fetch(`/owner/branches/switch/${branchId}`, { method: 'POST', headers: { 'Authorization': 'Bearer ' + tok } });
+                const res = await apiFetch(`/owner/branches/switch/${branchId}`, { method: 'POST', headers: { 'Authorization': 'Bearer ' + tok } });
                 const d = await res.json();
-                if (d.token) {
-                    localStorage.setItem('autobiz_token', d.token);
-                    showToast('✅ Switched to ' + d.branch_name, 'success');
+                const newTok = d.access_token || d.token;
+                if (newTok) {
+                    localStorage.setItem('autobiz_token', newTok);
+                    localStorage.setItem('auth_token', newTok);
+                    const bName = (d.branch && d.branch.name) || d.branch_name || 'branch';
+                    showToast('✅ Switched to ' + bName, 'success');
                     loadDashboardData();
                     loadMyBranches();
                 }
@@ -2618,7 +2676,7 @@ let saasSelectedPlan = 'monthly';
                 showToast('Please fill all required fields', 'error'); return;
             }
             try {
-                const res = await fetch('/owner/branches/create', {
+                const res = await apiFetch('/owner/branches/create', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + tok },
                     body: JSON.stringify(data)
@@ -2640,7 +2698,7 @@ let saasSelectedPlan = 'monthly';
         async function openBulkPayModal() {
             const tok = localStorage.getItem('autobiz_token');
             try {
-                const res = await fetch('/owner/branches', { headers: { 'Authorization': 'Bearer ' + tok } });
+                const res = await apiFetch('/owner/branches', { headers: { 'Authorization': 'Bearer ' + tok } });
                 const branches = await res.json();
                 const n = branches.length;
                 const total = n * 1500;
@@ -2667,10 +2725,15 @@ let saasSelectedPlan = 'monthly';
             const n = parseInt(document.getElementById('bulkPayCount').value);
             const total = parseInt(document.getElementById('bulkPayTotal').value);
             try {
-                const res = await fetch('/owner/branches/pay-bulk-subscription', {
+                const res = await apiFetch('/owner/branches/pay-bulk-subscription', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + tok },
-                    body: JSON.stringify({ total_branches: n, total_amount: total, utr_number: utr, notes: 'Bulk subscription payment' })
+                    body: JSON.stringify({
+                        owner_email: (window.lastDashboardBusinessEmail || ''),
+                        total_branches: n,
+                        total_amount: total,
+                        utr_number: utr
+                    })
                 });
                 const d = await res.json();
                 if (res.ok) {
@@ -2691,7 +2754,7 @@ let saasSelectedPlan = 'monthly';
             if (!tbody) return;
             const tok = localStorage.getItem('autobiz_token');
             try {
-                const res = await fetch('/documents', { headers: { 'Authorization': 'Bearer ' + tok } });
+                const res = await apiFetch('/documents', { headers: { 'Authorization': 'Bearer ' + tok } });
                 const docs = await res.json();
                 if (!docs.length) {
                     tbody.innerHTML = '<tr><td colspan="6" class="p-4 text-center text-gray-500">No documents uploaded yet. Click "Upload Document" to add records.</td></tr>';
@@ -2726,7 +2789,7 @@ let saasSelectedPlan = 'monthly';
             };
             if (!data.title) { showToast('Title is required', 'error'); return; }
             try {
-                const res = await fetch('/documents/upload', {
+                const res = await apiFetch('/documents/upload', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + tok },
                     body: JSON.stringify(data)
@@ -2751,7 +2814,7 @@ let saasSelectedPlan = 'monthly';
             openModal('timelineModal');
             const tok = localStorage.getItem('autobiz_token');
             try {
-                const res = await fetch(`/members/${memberId}/timeline`, { headers: { 'Authorization': 'Bearer ' + tok } });
+                const res = await apiFetch(`/members/${memberId}/timeline`, { headers: { 'Authorization': 'Bearer ' + tok } });
                 const events = await res.json();
                 if (!events.length) {
                     document.getElementById('tlContent').innerHTML = '<div class="text-gray-500 text-xs text-center py-4">No timeline events yet.</div>';
@@ -2779,10 +2842,9 @@ let saasSelectedPlan = 'monthly';
             const label = document.getElementById('autopilotStatusText');
             const currentState = label.innerText === 'ON';
             try {
-                const res = await fetch('/gyms/me/autopilot', {
+                const res = await apiFetch(`/gyms/me/autopilot?enabled=${!currentState}`, {
                     method: 'PATCH',
-                    headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + tok },
-                    body: JSON.stringify({ enabled: !currentState })
+                    headers: { 'Authorization': 'Bearer ' + tok }
                 });
                 if (res.ok) {
                     const newState = !currentState;
@@ -2808,7 +2870,7 @@ let saasSelectedPlan = 'monthly';
             const branchId = document.getElementById('analyticsBranchFilter')?.value || 'all';
             const days = document.getElementById('analyticsDateFilter')?.value || '30';
             try {
-                const res = await fetch(`/gyms/me/overview?branch_id=${branchId}&days=${days}`, { headers: { 'Authorization': 'Bearer ' + tok } });
+                const res = await apiFetch(`/gyms/me/overview?branch_id=${branchId}&days=${days}`, { headers: { 'Authorization': 'Bearer ' + tok } });
                 if (!res.ok) return;
                 const d = await res.json();
 
@@ -2975,7 +3037,7 @@ let saasSelectedPlan = 'monthly';
                 // Upcoming Renewals List
                 const rList = document.getElementById('renewalsList');
                 if (rList && d.upcoming_renewals) {
-                    document.getElementById('renewalsCount').innerText = ${d.upcoming_renewals.length} Due;
+                    document.getElementById('renewalsCount').innerText = `${d.upcoming_renewals.length} Due`;
                     if (d.upcoming_renewals.length === 0) {
                         rList.innerHTML = '<div class="text-xs text-gray-500 text-center mt-10">No upcoming renewals in 30 days. 🎉</div>';
                     } else {
@@ -2984,17 +3046,17 @@ let saasSelectedPlan = 'monthly';
                             const today = new Date();
                             const diff = Math.ceil((expDate - today) / (1000 * 60 * 60 * 24));
                             const color = diff <= 7 ? 'text-red-400' : 'text-yellow-400';
-                            return 
-                            <div class="p-3 bg-white/5 rounded-xl border border-white/5 flex justify-between items-center hover:bg-white/10 transition cursor-pointer" onclick="openEditMember()">
+                            return `
+                            <div class="p-3 bg-white/5 rounded-xl border border-white/5 flex justify-between items-center hover:bg-white/10 transition cursor-pointer" onclick="openEditMember(${r.id}, '${(r.name || '').replace(/'/g, '')}', '${r.phone || ''}', 'monthly', true)">
                                 <div>
-                                    <div class="text-xs font-bold text-white"></div>
-                                    <div class="text-[10px] text-gray-400 font-mono mt-0.5"></div>
+                                    <div class="text-xs font-bold text-white">${r.name || 'Member'}</div>
+                                    <div class="text-[10px] text-gray-400 font-mono mt-0.5">${r.phone || ''}</div>
                                 </div>
                                 <div class="text-right">
-                                    <div class="text-[10px]  font-bold"></div>
-                                    <div class="text-[9px] text-gray-500 mt-0.5"></div>
+                                    <div class="text-[10px] ${color} font-bold">${diff}d left</div>
+                                    <div class="text-[9px] text-gray-500 mt-0.5">${r.expire_date || ''}</div>
                                 </div>
-                            </div>;
+                            </div>`;
                         }).join('');
                     }
                 }
@@ -3032,7 +3094,7 @@ let saasSelectedPlan = 'monthly';
             log.innerHTML += `<div class="text-right"><span class="inline-block bg-emerald-500/20 text-emerald-200 px-3 py-1.5 rounded-xl text-xs max-w-[85%]">${msg}</span></div>`;
             log.scrollTop = log.scrollHeight;
             try {
-                const res = await fetch('/ai/chat-assistant', {
+                const res = await apiFetch('/ai/chat-assistant', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + tok },
                     body: JSON.stringify({ message: msg, role: 'owner' })

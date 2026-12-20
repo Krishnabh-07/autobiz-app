@@ -327,6 +327,13 @@
                 <div class="text-4xl font-extrabold gold-text" id="inc-yearly">₹0</div>
                 <p class="text-xs text-gray-400">Based on current active subscribers × 12 months</p>
             </div>
+            <div class="glass p-6 rounded-2xl space-y-4 border-yellow-500/30">
+                <div class="flex justify-between items-center">
+                    <h3 class="font-bold text-white text-sm">Pending UTR Approvals</h3>
+                    <button onclick="loadPendingBulkPayments()" class="px-3 py-1 rounded-lg bg-white/10 text-xs text-gray-200 hover:bg-white/20">Refresh</button>
+                </div>
+                <div id="pendingBulkPaymentsList" class="space-y-2 text-xs text-gray-400">Loading pending approvals...</div>
+            </div>
         </section>
 
     </main>
@@ -335,26 +342,51 @@
 <script>
 lucide.createIcons();
 
-const ADMIN_KEY = "krishnabh_god_mode_2024_secret";
+let activeAdminKey = "";
+let headers = {};
 
-// Auto-Login if saved in localStorage
-window.addEventListener('DOMContentLoaded', () => {
+function setAdminKey(key) {
+    activeAdminKey = key || "";
+    headers = activeAdminKey ? { 'x-admin-key': activeAdminKey } : {};
+}
+
+// Auto-Login if saved in localStorage (always validated against backend)
+window.addEventListener('DOMContentLoaded', async () => {
     const savedKey = localStorage.getItem('krishnabh_superadmin_key');
-    if (savedKey === ADMIN_KEY) {
-        unlockGodMode();
+    if (savedKey) {
+        const ok = await validateKeyWithServer(savedKey);
+        if (ok) {
+            setAdminKey(savedKey);
+            unlockGodMode();
+        } else {
+            localStorage.removeItem('krishnabh_superadmin_key');
+        }
     }
 });
 
-function verifyAdminKey() {
+async function validateKeyWithServer(key) {
+    try {
+        const res = await fetch('/superadmin/overview', { headers: { 'x-admin-key': key } });
+        return res.ok;
+    } catch (e) {
+        return false;
+    }
+}
+
+async function verifyAdminKey() {
     const key = document.getElementById('adminKeyInput').value.trim();
-    if (key === ADMIN_KEY) {
+    if (!key) return;
+    const errEl = document.getElementById('loginErr');
+    const ok = await validateKeyWithServer(key);
+    if (ok) {
+        setAdminKey(key);
         if (document.getElementById('rememberMe').checked) {
-            localStorage.setItem('krishnabh_superadmin_key', ADMIN_KEY);
+            localStorage.setItem('krishnabh_superadmin_key', key);
         }
         unlockGodMode();
     } else {
-        document.getElementById('loginErr').classList.remove('hidden');
-        setTimeout(() => document.getElementById('loginErr').classList.add('hidden'), 2000);
+        errEl.classList.remove('hidden');
+        setTimeout(() => errEl.classList.add('hidden'), 2000);
     }
 }
 
@@ -366,6 +398,7 @@ function unlockGodMode() {
 
 function lockGodMode() {
     localStorage.removeItem('krishnabh_superadmin_key');
+    setAdminKey("");
     document.getElementById('loginGate').style.display = 'flex';
     document.getElementById('godModeDash').classList.add('hidden');
     document.getElementById('adminKeyInput').value = '';
@@ -375,11 +408,43 @@ document.getElementById('adminKeyInput').addEventListener('keydown', e => {
     if (e.key === 'Enter') verifyAdminKey();
 });
 
-const headers = { 'x-admin-key': ADMIN_KEY };
 let allBusinesses = [];
 
 async function loadData() {
-    await Promise.all([loadOverview(), loadBusinesses(), loadDefaulters(), loadIncome()]);
+    await Promise.all([loadOverview(), loadBusinesses(), loadDefaulters(), loadIncome(), loadPendingBulkPayments()]);
+}
+
+async function loadPendingBulkPayments() {
+    const el = document.getElementById('pendingBulkPaymentsList');
+    if (!el) return;
+    try {
+        const res = await fetch('/superadmin/bulk-payments/pending', { headers });
+        if (!res.ok) return;
+        const rows = await res.json();
+        el.innerHTML = rows.length ? rows.map(r => `
+            <div class="p-3 rounded-xl bg-black/40 border border-yellow-500/20 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2">
+                <div>
+                    <div class="font-bold text-white">${r.owner_email} · ₹${r.total_amount.toLocaleString('en-IN')} (${r.total_branches} branch)</div>
+                    <div class="text-[11px] text-yellow-300 font-mono">UTR: ${r.utr_number}</div>
+                    <div class="text-[10px] text-gray-500">${r.notes || ''}</div>
+                </div>
+                <div class="flex gap-2 shrink-0">
+                    <button onclick="decideBulkPayment(${r.id}, 'approve')" class="px-3 py-1.5 rounded-lg bg-emerald-500/20 text-emerald-300 font-bold text-[11px] hover:bg-emerald-500/30">Approve</button>
+                    <button onclick="decideBulkPayment(${r.id}, 'reject')" class="px-3 py-1.5 rounded-lg bg-red-500/20 text-red-300 font-bold text-[11px] hover:bg-red-500/30">Reject</button>
+                </div>
+            </div>
+        `).join('') : '<div class="text-emerald-400">No pending UTR approvals.</div>';
+    } catch (e) {
+        el.innerText = 'Error loading pending approvals: ' + e.message;
+    }
+}
+
+async function decideBulkPayment(id, action) {
+    if (!confirm(`${action === 'approve' ? 'Approve and activate branches' : 'Reject'} for payment #${id}?`)) return;
+    const res = await fetch(`/superadmin/bulk-payments/${id}/${action}`, { method: 'POST', headers });
+    const d = await res.json().catch(() => ({}));
+    alert(d.message || d.detail || 'Done');
+    loadData();
 }
 
 async function loadOverview() {
@@ -535,7 +600,7 @@ function sendDefaulterWhatsApp(phone, ownerName, bizName, idx) {
 
 async function scanDueReminders() {
     try {
-        const res = await fetch('/whatsapp/scan-due-reminders');
+        const res = await fetch('/whatsapp/scan-due-reminders', { headers });
         if (!res.ok) return;
         const d = await res.json();
         
@@ -570,7 +635,7 @@ async function scanDueReminders() {
         `).join('') : '<div class="text-gray-500 text-sm">Koi business subscription 3 din mein expire nahi ho raha. All good!</div>';
 
         // Load Dispatch History
-        const hRes = await fetch('/whatsapp/dispatch-history');
+        const hRes = await fetch('/whatsapp/dispatch-history', { headers });
         if (hRes.ok) {
             const hData = await hRes.json();
             const hContainer = document.getElementById('superadminDispatchHistory');
@@ -600,7 +665,7 @@ async function triggerAutoNow() {
     try {
         const res = await fetch('/whatsapp/trigger-automation-now', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' }
+            headers: { 'Content-Type': 'application/json', ...headers }
         });
         if (res.ok) {
             alert('🚀 Autopilot Executed! Both Channel 1 (Owners) & Channel 2 (Members) processed automatically!');

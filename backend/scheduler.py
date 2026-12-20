@@ -26,11 +26,34 @@ logger = logging.getLogger("scheduler")
 scheduler = BackgroundScheduler()
 
 
+def _claim_reminder_slot(db: Session, reminder_key: str, gym_id, channel: str, target_phone: str) -> bool:
+    """Returns True if this reminder has not been sent yet and records it atomically."""
+    from sqlalchemy.exc import IntegrityError
+    existing = db.query(models.SentReminder).filter(
+        models.SentReminder.reminder_key == reminder_key
+    ).first()
+    if existing:
+        return False
+    db.add(models.SentReminder(
+        reminder_key=reminder_key,
+        gym_id=gym_id,
+        channel=channel,
+        target_phone=target_phone,
+        sent_date=date.today()
+    ))
+    try:
+        db.commit()
+        return True
+    except IntegrityError:
+        db.rollback()
+        return False
+
+
 def run_channel_1_superadmin_jobs():
     """
     CHANNEL 1 (Krishnabh to Owner):
     Scans business owners with subscription expiring in 3 days or expired.
-    Dispatches automated WhatsApp meme reminder on Krishnabh's behalf.
+    Deduplicated daily via SentReminder table.
     """
     db: Session = database.SessionLocal()
     try:
@@ -43,18 +66,21 @@ def run_channel_1_superadmin_jobs():
         ).all()
 
         for gym in expiring_gyms:
+            r_key = f"owner_expiry:{gym.id}:{today.isoformat()}"
+            if not _claim_reminder_slot(db, r_key, gym.id, "channel_1", gym.phone):
+                continue
             days_left = (gym.subscription_end - today).days if gym.subscription_end else 0
             msg = bot_ai.get_owner_subscription_reminder(
                 owner_name=gym.owner_name,
                 business_name=gym.name,
                 days_left=max(days_left, 1)
             )
-            # Run async send inside sync job
             asyncio.run(whatsapp_cloud.send_whatsapp_message(
                 to_phone=gym.phone,
                 message_text=msg,
                 sender_name="Krishnabh (Platform Owner)",
-                channel="channel_1"
+                channel="channel_1",
+                gym_id=gym.id
             ))
 
         # 2. Defaulters / Expired
@@ -63,6 +89,9 @@ def run_channel_1_superadmin_jobs():
         ).all()
 
         for gym in expired_gyms:
+            r_key = f"owner_expired:{gym.id}:{today.isoformat()}"
+            if not _claim_reminder_slot(db, r_key, gym.id, "channel_1", gym.phone):
+                continue
             msg = bot_ai.get_defaulter_nudge_message(
                 owner_name=gym.owner_name,
                 business_name=gym.name
@@ -71,7 +100,8 @@ def run_channel_1_superadmin_jobs():
                 to_phone=gym.phone,
                 message_text=msg,
                 sender_name="Krishnabh (Platform Owner)",
-                channel="channel_1"
+                channel="channel_1",
+                gym_id=gym.id
             ))
 
     except Exception as e:
@@ -99,6 +129,11 @@ def run_channel_2_owner_to_member_jobs():
 
         for m in expiring_members:
             gym = m.gym
+            if gym is not None and gym.autopilot_enabled is False:
+                continue
+            r_key = f"member_expiry:{m.id}:{today.isoformat()}"
+            if not _claim_reminder_slot(db, r_key, m.gym_id, "channel_2", m.phone):
+                continue
             days_left = (m.end_date - today).days if m.end_date else 0
             msg = bot_ai.get_customer_expiry_reminder(
                 customer_name=m.full_name,
@@ -110,16 +145,25 @@ def run_channel_2_owner_to_member_jobs():
                 to_phone=m.phone,
                 message_text=msg,
                 sender_name=gym.name if gym else "Gym Owner",
-                channel="channel_2"
+                channel="channel_2",
+                gym_id=m.gym_id
             ))
 
-        # 2. Post-Trial Follow-up for Leads (trial_done)
+        # 2. Post-Trial Follow-up for recent Leads (last 24h only to avoid daily spam)
+        from datetime import datetime
+        yesterday = datetime.now() - timedelta(days=1)
         trial_leads = db.query(models.Lead).filter(
-            models.Lead.status.in_(["trial_done", "new"])
+            models.Lead.status.in_(["trial_done", "new"]),
+            models.Lead.created_at >= yesterday
         ).all()
 
         for l in trial_leads:
             gym = l.gym
+            if gym is not None and gym.autopilot_enabled is False:
+                continue
+            r_key = f"lead_followup:{l.id}:{today.isoformat()}"
+            if not _claim_reminder_slot(db, r_key, l.gym_id, "channel_2", l.phone):
+                continue
             msg = bot_ai.get_trial_followup_message(
                 customer_name=l.name,
                 business_name=gym.name if gym else "Our Club",
@@ -129,7 +173,8 @@ def run_channel_2_owner_to_member_jobs():
                 to_phone=l.phone,
                 message_text=msg,
                 sender_name=gym.name if gym else "Gym Owner",
-                channel="channel_2"
+                channel="channel_2",
+                gym_id=l.gym_id
             ))
 
     except Exception as e:
@@ -147,8 +192,30 @@ def trigger_all_automations_now():
 
 def start_scheduler():
     """Starts the background scheduler running daily at 09:00 AM and every hour."""
+    enable_sched = os.environ.get("ENABLE_SCHEDULER", "true").lower() in ("true", "1", "yes")
+    if not enable_sched:
+        logger.info("Background scheduler disabled via ENABLE_SCHEDULER environment variable.")
+        return
+
     if not scheduler.running:
         scheduler.add_job(run_channel_1_superadmin_jobs, 'cron', hour=9, minute=0, id='channel_1_daily')
         scheduler.add_job(run_channel_2_owner_to_member_jobs, 'cron', hour=9, minute=5, id='channel_2_daily')
+        try:
+            import whatsapp_worker
+            whatsapp_worker.register_worker_job(scheduler)
+        except Exception as e:
+            logger.error(f"Failed registering inbound WhatsApp worker job: {e}")
         scheduler.start()
         logger.info("AutoBiz Background Scheduler Started Successfully!")
+
+
+def stop_scheduler():
+    """Stops the background scheduler cleanly."""
+    if scheduler.running:
+        try:
+            import whatsapp_worker
+            whatsapp_worker.request_shutdown()
+        except Exception:
+            pass
+        scheduler.shutdown(wait=False)
+        logger.info("AutoBiz Background Scheduler Stopped Cleanly!")
