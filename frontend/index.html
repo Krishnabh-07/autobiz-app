@@ -1162,7 +1162,11 @@ async function sendCustomerOTP() {
         document.getElementById('custPhoneDisplay').innerText = phone;
         document.getElementById('custStep1').classList.add('hidden');
         document.getElementById('custStep2').classList.remove('hidden');
-        setCustMsg('OTP sent! Check your WhatsApp.', 'ok');
+        if (d.mock_otp) {
+            setCustMsg('OTP: ' + d.mock_otp + ' (dev mode - WhatsApp not configured on server)', 'ok');
+        } else {
+            setCustMsg('OTP sent! Check your WhatsApp.', 'ok');
+        }
     } catch(e) {
         setCustMsg('Network error. Please try again.', 'error');
     }

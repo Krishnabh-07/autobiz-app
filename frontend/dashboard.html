@@ -48,6 +48,47 @@
             border-color: rgba(0, 245, 160, 0.3);
             font-weight: 700;
         }
+
+        /* Dark mode / Light mode support */
+        body.light-mode {
+            background-color: #f8fafc;
+            color: #0f172a;
+        }
+        body.light-mode .glass-card {
+            background: rgba(255, 255, 255, 0.8);
+            border: 1px solid rgba(0, 0, 0, 0.08);
+        }
+        body.light-mode .toast {
+            color: #0f172a;
+            border: 1px solid rgba(0, 0, 0, 0.1);
+        }
+        body.light-mode .toast-success { background: rgba(0,245,160,0.15); color: #059669; }
+        body.light-mode .toast-error { background: rgba(239,68,68,0.15); color: #dc2626; }
+        body.light-mode .toast-info { background: rgba(0,217,245,0.15); color: #0891b2; }
+        body.light-mode #loadingOverlay { background: rgba(248,250,252,0.9); }
+        body.light-mode #mobileSidebarOverlay { background: rgba(0,0,0,0.4); }
+        body.light-mode .tab-btn.active {
+            background: rgba(0, 245, 160, 0.15);
+            color: #059669;
+            border-color: rgba(0, 245, 160, 0.2);
+        }
+        body.light-mode .btn-glow:hover {
+            box-shadow: 0 0 20px rgba(0, 245, 160, 0.3);
+        }
+        body.light-mode input, body.light-mode select, body.light-mode textarea {
+            background: #ffffff;
+            color: #0f172a;
+            border: 1px solid #cbd5e1;
+        }
+        body.light-mode .text-gray-300 { color: #64748b !important; }
+        body.light-mode .text-gray-400 { color: #94a3b8 !important; }
+        body.light-mode .text-gray-500 { color: #64748b !important; }
+        body.light-mode .bg-white\/5 { background: rgba(0,0,0,0.03) !important; }
+        body.light-mode .bg-white\/10 { background: rgba(0,0,0,0.05) !important; }
+        body.light-mode .border-white\/10 { border-color: rgba(0,0,0,0.08) !important; }
+        body.light-mode .border-white\/5 { border-color: rgba(0,0,0,0.04) !important; }
+        body.light-mode .hover\:bg-white\/5:hover { background: rgba(0,0,0,0.04) !important; }
+        body.light-mode .shadow-lg.shadow-emerald-500\/20 { box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.08) !important; }
     </style>
     <link rel="manifest" href="/manifest.json">
     <meta name="theme-color" content="#00f5a0">
@@ -199,6 +240,10 @@
 
                 <button onclick="loadDashboardData()" class="glass-card px-3.5 py-2 rounded-xl text-xs font-semibold text-gray-300 hover:text-white flex items-center gap-1.5">
                     <i data-lucide="refresh-cw" class="w-3.5 h-3.5 text-emerald-400"></i> Refresh
+                </button>
+                <!-- Dark Mode Toggle -->
+                <button onclick="toggleDarkMode()" id="darkModeToggle" class="glass-card px-3.5 py-2 rounded-xl text-xs font-semibold text-gray-300 hover:text-white flex items-center gap-1.5">
+                    <i data-lucide="sun" class="w-3.5 h-3.5 text-yellow-400"></i> Light
                 </button>
                 <button onclick="openModal('addMemberModal')" class="btn-glow text-slate-950 font-bold px-3.5 py-2 rounded-xl text-xs flex items-center gap-1.5">
                     <i data-lucide="user-plus" class="w-3.5 h-3.5"></i> <span id="addBtnLabel">Add Customer</span>
@@ -2272,6 +2317,7 @@ let saasSelectedPlan = 'monthly';
         }
 
         window.addEventListener('DOMContentLoaded', () => {
+            restoreDarkMode();
             loadDashboardData();
             loadMyBranches();
             loadNotifications();
@@ -2836,6 +2882,51 @@ let saasSelectedPlan = 'monthly';
         }
 
         // ─── AI AUTOPILOT TOGGLE ─────────────────────────────────────
+        // Dark Mode Toggle
+        function toggleDarkMode() {
+            const body = document.body;
+            const btn = document.getElementById('darkModeToggle');
+            const icon = btn.querySelector('i');
+            const isLight = body.classList.contains('light-mode');
+
+            if (isLight) {
+                body.classList.remove('light-mode');
+                localStorage.setItem('darkMode', 'true');
+                icon.setAttribute('data-lucide', 'sun');
+                btn.innerHTML = '<i data-lucide="sun" class="w-3.5 h-3.5 text-yellow-400"></i> Light';
+                lucide.createIcons();
+            } else {
+                body.classList.add('light-mode');
+                localStorage.setItem('darkMode', 'false');
+                icon.setAttribute('data-lucide', 'moon');
+                btn.innerHTML = '<i data-lucide="moon" class="w-3.5 h-3.5 text-gray-400"></i> Dark';
+                lucide.createIcons();
+            }
+        }
+
+        // Restore dark mode preference on load
+        function restoreDarkMode() {
+            const saved = localStorage.getItem('darkMode');
+            const body = document.body;
+            const btn = document.getElementById('darkModeToggle');
+            const icon = btn ? btn.querySelector('i') : null;
+            if (saved === 'false') {
+                body.classList.add('light-mode');
+                if (icon) {
+                    icon.setAttribute('data-lucide', 'moon');
+                    btn.innerHTML = '<i data-lucide="moon" class="w-3.5 h-3.5 text-gray-400"></i> Dark';
+                    lucide.createIcons();
+                }
+            } else {
+                body.classList.remove('light-mode');
+                if (icon) {
+                    icon.setAttribute('data-lucide', 'sun');
+                    btn.innerHTML = '<i data-lucide="sun" class="w-3.5 h-3.5 text-yellow-400"></i> Light';
+                    lucide.createIcons();
+                }
+            }
+        }
+
         async function toggleAutopilotState() {
             const tok = localStorage.getItem('autobiz_token');
             const btn = document.getElementById('autopilotToggleBtn');
