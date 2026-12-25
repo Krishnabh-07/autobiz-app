@@ -1,6 +1,8 @@
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
+from sqlalchemy import func
 from typing import List, Optional
+from datetime import datetime
 import os
 
 import models
@@ -10,6 +12,28 @@ from database import get_db
 from routers.shared import SITE_BASE_URL
 
 router = APIRouter(tags=["Public Discovery"])
+
+
+def _parse_time_str(val: Optional[str]):
+    if not val:
+        return None
+    for fmt in ("%I:%M %p", "%H:%M", "%I %p"):
+        try:
+            return datetime.strptime(val.strip().upper(), fmt).time()
+        except ValueError:
+            continue
+    return None
+
+
+def _is_open_now(gym: models.Gym) -> str:
+    start_t = _parse_time_str(gym.start_time)
+    end_t = _parse_time_str(gym.end_time)
+    if not start_t or not end_t:
+        return "Open Now"
+    now_t = datetime.now().time()
+    if start_t <= end_t:
+        return "Open Now" if start_t <= now_t <= end_t else "Closed"
+    return "Open Now" if (now_t >= start_t or now_t <= end_t) else "Closed"
 
 
 @router.get("/businesses/explore")
@@ -51,6 +75,26 @@ def explore_businesses(
         )
 
     gyms = query.all()
+    gym_ids = [g.id for g in gyms]
+
+    min_prices = {}
+    ratings_map = {}
+    if gym_ids:
+        min_prices = dict(
+            db.query(models.ServicePlan.gym_id, func.min(models.ServicePlan.price))
+            .filter(models.ServicePlan.gym_id.in_(gym_ids), models.ServicePlan.is_active == True)
+            .group_by(models.ServicePlan.gym_id)
+            .all()
+        )
+        ratings_map = {
+            gid: round(float(avg_r), 1)
+            for gid, avg_r in db.query(models.Review.gym_id, func.avg(models.Review.rating))
+            .filter(models.Review.gym_id.in_(gym_ids))
+            .group_by(models.Review.gym_id)
+            .all()
+            if avg_r is not None
+        }
+
     results = []
 
     defaults = {
@@ -69,17 +113,22 @@ def explore_businesses(
         meta = defaults.get(btype, defaults["gym"])
         location_parts = [p for p in [g.city, g.district, g.state] if p]
         location_display = ", ".join(location_parts[:2]) if location_parts else "India"
+        timings_display = f"{g.start_time} - {g.end_time}" if (g.start_time and g.end_time) else meta["timings"]
+        min_p = min_prices.get(g.id)
+        price_display = f"₹{int(min_p):,}" if min_p is not None else meta["starting_price"]
+        rating_display = ratings_map.get(g.id, meta["rating"])
+
         results.append({
             "id": g.id,
             "name": g.name,
             "business_type": btype,
             "city": location_display,
-            "timings": meta["timings"],
-            "starting_price": meta["starting_price"],
-            "rating": meta["rating"],
+            "timings": timings_display,
+            "starting_price": price_display,
+            "rating": rating_display,
             "badge": meta["badge"],
             "image": meta["image"],
-            "availability": "Open Now" if True else "Closed",
+            "availability": _is_open_now(g),
             "phone": g.phone,
         })
 

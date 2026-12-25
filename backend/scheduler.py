@@ -12,10 +12,10 @@ _current_dir = os.path.dirname(os.path.abspath(__file__))
 if _current_dir not in sys.path:
     sys.path.insert(0, _current_dir)
 
-import asyncio
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from apscheduler.schedulers.background import BackgroundScheduler
 from sqlalchemy.orm import Session
+from sqlalchemy.exc import IntegrityError
 import database
 import models
 import bot_ai
@@ -26,20 +26,20 @@ logger = logging.getLogger("scheduler")
 scheduler = BackgroundScheduler()
 
 
-def _claim_reminder_slot(db: Session, reminder_key: str, gym_id, channel: str, target_phone: str) -> bool:
-    """Returns True if this reminder has not been sent yet and records it atomically."""
-    from sqlalchemy.exc import IntegrityError
-    existing = db.query(models.SentReminder).filter(
+def _already_sent(db: Session, reminder_key: str) -> bool:
+    return db.query(models.SentReminder.id).filter(
         models.SentReminder.reminder_key == reminder_key
-    ).first()
-    if existing:
-        return False
+    ).first() is not None
+
+
+def _record_sent_reminder(db: Session, reminder_key: str, gym_id, channel: str, target_phone: str) -> bool:
+    """Persists SentReminder after a successful dispatch, handling concurrent inserts safely."""
     db.add(models.SentReminder(
         reminder_key=reminder_key,
         gym_id=gym_id,
         channel=channel,
         target_phone=target_phone,
-        sent_date=date.today()
+        sent_date=date.today(),
     ))
     try:
         db.commit()
@@ -56,6 +56,8 @@ def run_channel_1_superadmin_jobs():
     Deduplicated daily via SentReminder table.
     """
     db: Session = database.SessionLocal()
+    tpl_expiry = os.getenv("WHATSAPP_TEMPLATE_OWNER_EXPIRY", "").strip() or None
+    tpl_expired = os.getenv("WHATSAPP_TEMPLATE_OWNER_EXPIRED", "").strip() or None
     try:
         today = date.today()
         three_days = today + timedelta(days=3)
@@ -67,21 +69,25 @@ def run_channel_1_superadmin_jobs():
 
         for gym in expiring_gyms:
             r_key = f"owner_expiry:{gym.id}:{today.isoformat()}"
-            if not _claim_reminder_slot(db, r_key, gym.id, "channel_1", gym.phone):
+            if _already_sent(db, r_key):
                 continue
-            days_left = (gym.subscription_end - today).days if gym.subscription_end else 0
+            days_left = max((gym.subscription_end - today).days if gym.subscription_end else 0, 1)
             msg = bot_ai.get_owner_subscription_reminder(
                 owner_name=gym.owner_name,
                 business_name=gym.name,
-                days_left=max(days_left, 1)
+                days_left=days_left,
             )
-            asyncio.run(whatsapp_cloud.send_whatsapp_message(
+            res = whatsapp_cloud.send_whatsapp_message_sync(
                 to_phone=gym.phone,
                 message_text=msg,
                 sender_name="Krishnabh (Platform Owner)",
                 channel="channel_1",
-                gym_id=gym.id
-            ))
+                gym_id=gym.id,
+                template_name=tpl_expiry,
+                template_params=[gym.owner_name, gym.name, str(days_left)] if tpl_expiry else None,
+            )
+            if res.get("success"):
+                _record_sent_reminder(db, r_key, gym.id, "channel_1", gym.phone)
 
         # 2. Defaulters / Expired
         expired_gyms = db.query(models.Gym).filter(
@@ -90,19 +96,23 @@ def run_channel_1_superadmin_jobs():
 
         for gym in expired_gyms:
             r_key = f"owner_expired:{gym.id}:{today.isoformat()}"
-            if not _claim_reminder_slot(db, r_key, gym.id, "channel_1", gym.phone):
+            if _already_sent(db, r_key):
                 continue
             msg = bot_ai.get_defaulter_nudge_message(
                 owner_name=gym.owner_name,
-                business_name=gym.name
+                business_name=gym.name,
             )
-            asyncio.run(whatsapp_cloud.send_whatsapp_message(
+            res = whatsapp_cloud.send_whatsapp_message_sync(
                 to_phone=gym.phone,
                 message_text=msg,
                 sender_name="Krishnabh (Platform Owner)",
                 channel="channel_1",
-                gym_id=gym.id
-            ))
+                gym_id=gym.id,
+                template_name=tpl_expired,
+                template_params=[gym.owner_name, gym.name] if tpl_expired else None,
+            )
+            if res.get("success"):
+                _record_sent_reminder(db, r_key, gym.id, "channel_1", gym.phone)
 
     except Exception as e:
         logger.error(f"Channel 1 automation error: {e}")
@@ -113,10 +123,12 @@ def run_channel_1_superadmin_jobs():
 def run_channel_2_owner_to_member_jobs():
     """
     CHANNEL 2 (Gym Owner to Member):
-    1. Scans members whose plan expires in 3 days -> Sends meme alert on Gym's behalf.
-    2. Scans leads who took trial today -> Sends meme follow-up with plans on Gym's behalf.
+    1. Scans members whose plan expires in 3 days -> Sends alert on Gym's behalf.
+    2. Scans leads who took trial in last 24h -> Sends follow-up with plans on Gym's behalf.
     """
     db: Session = database.SessionLocal()
+    tpl_member_expiry = os.getenv("WHATSAPP_TEMPLATE_MEMBER_EXPIRY", "").strip() or None
+    tpl_trial_followup = os.getenv("WHATSAPP_TEMPLATE_TRIAL_FOLLOWUP", "").strip() or None
     try:
         today = date.today()
         three_days = today + timedelta(days=3)
@@ -124,7 +136,7 @@ def run_channel_2_owner_to_member_jobs():
         # 1. Members Expiring in 3 Days
         expiring_members = db.query(models.Member).filter(
             models.Member.end_date.between(today, three_days),
-            models.Member.is_active == True
+            models.Member.is_active == True,
         ).all()
 
         for m in expiring_members:
@@ -132,29 +144,33 @@ def run_channel_2_owner_to_member_jobs():
             if gym is not None and gym.autopilot_enabled is False:
                 continue
             r_key = f"member_expiry:{m.id}:{today.isoformat()}"
-            if not _claim_reminder_slot(db, r_key, m.gym_id, "channel_2", m.phone):
+            if _already_sent(db, r_key):
                 continue
-            days_left = (m.end_date - today).days if m.end_date else 0
+            days_left = max((m.end_date - today).days if m.end_date else 0, 1)
+            business_name = gym.name if gym else "Our Club"
             msg = bot_ai.get_customer_expiry_reminder(
                 customer_name=m.full_name,
-                business_name=gym.name if gym else "Our Club",
+                business_name=business_name,
                 business_type=gym.business_type if gym else "gym",
-                days_left=max(days_left, 1)
+                days_left=days_left,
             )
-            asyncio.run(whatsapp_cloud.send_whatsapp_message(
+            res = whatsapp_cloud.send_whatsapp_message_sync(
                 to_phone=m.phone,
                 message_text=msg,
-                sender_name=gym.name if gym else "Gym Owner",
+                sender_name=business_name,
                 channel="channel_2",
-                gym_id=m.gym_id
-            ))
+                gym_id=m.gym_id,
+                template_name=tpl_member_expiry,
+                template_params=[m.full_name, business_name, str(days_left)] if tpl_member_expiry else None,
+            )
+            if res.get("success"):
+                _record_sent_reminder(db, r_key, m.gym_id, "channel_2", m.phone)
 
         # 2. Post-Trial Follow-up for recent Leads (last 24h only to avoid daily spam)
-        from datetime import datetime
         yesterday = datetime.now() - timedelta(days=1)
         trial_leads = db.query(models.Lead).filter(
             models.Lead.status.in_(["trial_done", "new"]),
-            models.Lead.created_at >= yesterday
+            models.Lead.created_at >= yesterday,
         ).all()
 
         for l in trial_leads:
@@ -162,20 +178,25 @@ def run_channel_2_owner_to_member_jobs():
             if gym is not None and gym.autopilot_enabled is False:
                 continue
             r_key = f"lead_followup:{l.id}:{today.isoformat()}"
-            if not _claim_reminder_slot(db, r_key, l.gym_id, "channel_2", l.phone):
+            if _already_sent(db, r_key):
                 continue
+            business_name = gym.name if gym else "Our Club"
             msg = bot_ai.get_trial_followup_message(
                 customer_name=l.name,
-                business_name=gym.name if gym else "Our Club",
-                business_type=gym.business_type if gym else "gym"
+                business_name=business_name,
+                business_type=gym.business_type if gym else "gym",
             )
-            asyncio.run(whatsapp_cloud.send_whatsapp_message(
+            res = whatsapp_cloud.send_whatsapp_message_sync(
                 to_phone=l.phone,
                 message_text=msg,
-                sender_name=gym.name if gym else "Gym Owner",
+                sender_name=business_name,
                 channel="channel_2",
-                gym_id=l.gym_id
-            ))
+                gym_id=l.gym_id,
+                template_name=tpl_trial_followup,
+                template_params=[l.name, business_name] if tpl_trial_followup else None,
+            )
+            if res.get("success"):
+                _record_sent_reminder(db, r_key, l.gym_id, "channel_2", l.phone)
 
     except Exception as e:
         logger.error(f"Channel 2 automation error: {e}")

@@ -114,18 +114,29 @@ def get_platform_overview(db: Session = Depends(get_db), _=Depends(verify_admin)
 @router.get("/businesses")
 def get_all_businesses_admin(db: Session = Depends(get_db), _=Depends(verify_admin)):
     gyms = db.query(models.Gym).all()
+
+    member_counts = dict(
+        db.query(models.Member.gym_id, func.count(models.Member.id))
+        .group_by(models.Member.gym_id)
+        .all()
+    )
+    lead_counts = dict(
+        db.query(models.Lead.gym_id, func.count(models.Lead.id))
+        .group_by(models.Lead.gym_id)
+        .all()
+    )
+    revenue_sums = dict(
+        db.query(models.Payment.gym_id, func.sum(models.Payment.amount))
+        .filter(models.Payment.payment_status == "completed")
+        .group_by(models.Payment.gym_id)
+        .all()
+    )
+
     result = []
     for gym in gyms:
-        member_count = db.query(func.count(models.Member.id)).filter(
-            models.Member.gym_id == gym.id
-        ).scalar() or 0
-        lead_count = db.query(func.count(models.Lead.id)).filter(
-            models.Lead.gym_id == gym.id
-        ).scalar() or 0
-        revenue = db.query(func.sum(models.Payment.amount)).filter(
-            models.Payment.gym_id == gym.id,
-            models.Payment.payment_status == "completed"
-        ).scalar() or Decimal("0.00")
+        member_count = member_counts.get(gym.id, 0) or 0
+        lead_count = lead_counts.get(gym.id, 0) or 0
+        revenue = revenue_sums.get(gym.id) or Decimal("0.00")
 
         result.append({
             "id": gym.id,

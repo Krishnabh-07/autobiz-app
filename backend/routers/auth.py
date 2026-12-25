@@ -67,6 +67,7 @@ def check_rate_limit(key: str, max_attempts: int, period_seconds: int):
 
 @router.post("/auth/register", response_model=schemas.GymResponse)
 def register_business(data: schemas.BusinessRegister, db: Session = Depends(get_db)):
+    check_rate_limit(f"register:{data.email.strip().lower()}", 5, 3600)
     if len(data.password) < 6:
         raise HTTPException(status_code=400, detail="Password must be at least 6 characters long")
 
@@ -369,3 +370,16 @@ def get_customer_status(
 @router.get("/auth/me", response_model=schemas.GymResponse)
 def get_profile(current_user: models.Gym = Depends(auth.get_current_owner)):
     return current_user
+
+
+@router.post("/auth/refresh")
+def refresh_owner_token(current_user: models.Gym = Depends(auth.get_current_owner)):
+    """Issues a fresh access token for an authenticated business owner."""
+    access_token = auth.create_access_token(data={"sub": current_user.email})
+    return {
+        "access_token": access_token,
+        "token_type": "bearer",
+        "business_id": current_user.id,
+        "business_name": current_user.name,
+        "business_type": current_user.business_type or "gym",
+    }

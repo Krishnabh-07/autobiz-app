@@ -66,16 +66,19 @@ curl -H "x-admin-key: krishnabh_god_mode_2024_secret" http://127.0.0.1:8000/supe
 
 ```
 backend/
-├── main.py            # Monolith app: 84 routes + serves frontend
+├── main.py            # FastAPI entrypoint, static UI routes & router registration
+├── routers/           # Modular API routers (auth, members, leads, payments, billing, ai, public, etc.)
 ├── models.py          # 16 SQLAlchemy models
 ├── schemas.py         # ~50 Pydantic DTOs
-├── auth.py            # JWT + bcrypt auth
+├── auth.py            # JWT + bcrypt auth & RBAC
 ├── admin.py           # Super Admin /superadmin/* routes
-├── bot_ai.py          # Hinglish WhatsApp template engine
-├── whatsapp_routes.py # /whatsapp/* reminder endpoints
-├── whatsapp_cloud.py  # Meta WhatsApp Cloud API dispatcher
+├── bot_ai.py          # Hinglish WhatsApp template & Gemini engine
+├── whatsapp_routes.py # /whatsapp/* webhook & reminder endpoints
+├── whatsapp_cloud.py  # Meta WhatsApp Cloud API dispatcher (template + text)
 ├── scheduler.py       # APScheduler daily jobs
 ├── database.py        # Engine/session (Postgres/SQLite)
+├── alembic.ini        # Alembic database migrations config
+├── alembic/           # Alembic migration environment & versions
 ├── reset_db.py        # ⚠️ DEV ONLY — wipes all data
 └── clear_data.py      # ⚠️ DEV ONLY — wipes SQLite data
 frontend/

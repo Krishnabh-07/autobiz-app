@@ -19,92 +19,152 @@ router = APIRouter(tags=["AI Business Manager"])
 logger = logging.getLogger("routers.ai")
 
 
-@router.post("/ai/query", response_model=schemas.AIQueryResponse)
-def ai_query_manager(req: schemas.AIQueryRequest, current_user: models.Gym = Depends(auth.get_current_owner), db: Session = Depends(get_db)):
-    q = req.query.lower().strip()
-    today = date.today()
-
+def _ai_query_fallback(
+    q: str,
+    current_user: models.Gym,
+    today_leads: list,
+    expiring: list,
+    total_rev: Decimal,
+    trans_count: int,
+    pending_inv_count: int,
+    pending_inv_total: Decimal,
+    hot_leads: list,
+) -> schemas.AIQueryResponse:
     if any(w in q for w in ["appointment", "booking", "aaj", "today", "slot", "batch"]):
-        today_leads = db.query(models.Lead).filter(
-            models.Lead.gym_id == current_user.id,
-            models.Lead.status == "booked"
-        ).all()
         count = len(today_leads)
-
         if count == 0:
             ans = f"Namaste {current_user.owner_name}! Aaj aapke {current_user.name} mein 0 active appointments scheduled hain. WhatsApp automated lead capture ON hai!"
         else:
             names = ", ".join([l.name for l in today_leads[:3]])
             more = f" aur {count - 3} aur" if count > 3 else ""
             ans = f"Namaste {current_user.owner_name}! 🚀 Aaj total {count} appointments scheduled hain ({names}{more}). Automated WhatsApp reminders bhej diye gaye hain."
-
         return schemas.AIQueryResponse(
-            query=req.query,
+            query=q,
             answer=ans,
             action_type="appointments",
             data_snapshot={"count": count}
         )
 
     if any(w in q for w in ["expire", "expiry", "renew", "khatam", "bache"]):
-        next_7_days = today + timedelta(days=7)
-        expiring = db.query(models.Member).filter(
-            models.Member.gym_id == current_user.id,
-            models.Member.is_active == True,
-            models.Member.end_date >= today,
-            models.Member.end_date <= next_7_days
-        ).all()
         count = len(expiring)
-
         if count == 0:
-            ans = f"Great news! Agle 7 dinon mein koi membership expire nahi ho rahi hai. Sabhi members active hain! ✨"
+            ans = "Great news! Agle 7 dinon mein koi membership expire nahi ho rahi hai. Sabhi members active hain! ✨"
         else:
             names = ", ".join([m.full_name for m in expiring[:3]])
             ans = f"⚠️ Alert: Agle 7 dinon mein {count} members ki membership expire hone wali hai ({names}). AutoBiz AI ne 3-Day automated renewal reminder queue kar diya hai!"
-
         return schemas.AIQueryResponse(
-            query=req.query,
+            query=q,
             answer=ans,
             action_type="expirations",
             data_snapshot={"expiring_count": count}
         )
 
-    if any(w in q for w in ["revenue", "kamai", "collection", "payment", "paisa", "rupee"]):
-        month_start = today.replace(day=1)
-        total_rev = db.query(func.sum(models.Payment.amount)).filter(
-            models.Payment.gym_id == current_user.id,
-            models.Payment.payment_status == "completed",
-            models.Payment.payment_date >= month_start
-        ).scalar() or Decimal("0.00")
-
-        trans_count = db.query(func.count(models.Payment.id)).filter(
-            models.Payment.gym_id == current_user.id,
-            models.Payment.payment_status == "completed",
-            models.Payment.payment_date >= month_start
-        ).scalar() or 0
-
-        ans = f"💰 Is mahine ka total collected revenue ₹{float(total_rev):,.2f} hai ({trans_count} transactions). Zero unpaid dues recorded!"
+    if any(w in q for w in ["revenue", "kamai", "collection", "payment", "paisa", "rupee", "due", "pending", "unpaid"]):
+        dues_note = (
+            f"{pending_inv_count} unpaid invoices pending hain (₹{float(pending_inv_total):,.2f})."
+            if pending_inv_count > 0
+            else "Zero unpaid dues recorded!"
+        )
+        ans = f"💰 Is mahine ka total collected revenue ₹{float(total_rev):,.2f} hai ({trans_count} transactions). {dues_note}"
         return schemas.AIQueryResponse(
-            query=req.query,
+            query=q,
             answer=ans,
             action_type="revenue",
-            data_snapshot={"month_revenue": float(total_rev), "transactions": trans_count}
+            data_snapshot={
+                "month_revenue": float(total_rev),
+                "transactions": trans_count,
+                "pending_invoices": pending_inv_count,
+                "pending_amount": float(pending_inv_total),
+            }
         )
 
     if any(w in q for w in ["lead", "inquiry", "hot", "conversion", "nayi"]):
-        hot_leads = db.query(models.Lead).filter(
-            models.Lead.gym_id == current_user.id,
-            models.Lead.status.in_(["booked", "completed"])
-        ).all()
-        ans = f"🔥 Aapke paas abhi {len(hot_leads)} hot prospective leads hain jinhone recent trial/appointment book kiya hai. WhatsApp follow-up engine 85% conversion drive kar raha hai!"
+        ans = f"🔥 Aapke paas abhi {len(hot_leads)} hot prospective leads hain jinhone recent trial/appointment book kiya hai."
         return schemas.AIQueryResponse(
-            query=req.query,
+            query=q,
             answer=ans,
             action_type="leads",
             data_snapshot={"hot_leads": len(hot_leads)}
         )
 
     ans = f"🤖 AutoBiz AI Manager: Aapke business '{current_user.name}' ka real-time sync active hai. Aap mujhse appointments, revenue, expiring memberships, leads ya custom marketing campaign ke baare mein puch sakte hain!"
-    return schemas.AIQueryResponse(query=req.query, answer=ans, action_type="info")
+    return schemas.AIQueryResponse(query=q, answer=ans, action_type="info")
+
+
+@router.post("/ai/query", response_model=schemas.AIQueryResponse)
+def ai_query_manager(req: schemas.AIQueryRequest, current_user: models.Gym = Depends(auth.get_current_owner), db: Session = Depends(get_db)):
+    q = req.query.lower().strip()
+    today = date.today()
+    month_start = today.replace(day=1)
+    next_7_days = today + timedelta(days=7)
+
+    today_leads = db.query(models.Lead).filter(
+        models.Lead.gym_id == current_user.id,
+        models.Lead.status == "booked"
+    ).all()
+    expiring = db.query(models.Member).filter(
+        models.Member.gym_id == current_user.id,
+        models.Member.is_active == True,
+        models.Member.end_date >= today,
+        models.Member.end_date <= next_7_days
+    ).all()
+    total_rev = db.query(func.sum(models.Payment.amount)).filter(
+        models.Payment.gym_id == current_user.id,
+        models.Payment.payment_status == "completed",
+        models.Payment.payment_date >= month_start
+    ).scalar() or Decimal("0.00")
+    trans_count = db.query(func.count(models.Payment.id)).filter(
+        models.Payment.gym_id == current_user.id,
+        models.Payment.payment_status == "completed",
+        models.Payment.payment_date >= month_start
+    ).scalar() or 0
+    pending_inv_count = db.query(func.count(models.Invoice.id)).filter(
+        models.Invoice.gym_id == current_user.id,
+        models.Invoice.payment_status == "pending"
+    ).scalar() or 0
+    pending_inv_total = db.query(func.sum(models.Invoice.total_amount)).filter(
+        models.Invoice.gym_id == current_user.id,
+        models.Invoice.payment_status == "pending"
+    ).scalar() or Decimal("0.00")
+    hot_leads = db.query(models.Lead).filter(
+        models.Lead.gym_id == current_user.id,
+        models.Lead.status.in_(["booked", "completed"])
+    ).all()
+
+    if os.getenv("GEMINI_API_KEY") and bot_ai.genai:
+        prompt = (
+            f"You are AutoBiz AI Manager for '{current_user.name}' ({current_user.business_type or 'gym'}), owner '{current_user.owner_name}'.\n"
+            f"Live DB snapshot today ({today.isoformat()}):\n"
+            f"- Booked appointments/trials: {len(today_leads)}\n"
+            f"- Memberships expiring in next 7 days: {len(expiring)}\n"
+            f"- This month collected revenue: Rs {float(total_rev):,.2f} ({trans_count} payments)\n"
+            f"- Pending/unpaid invoices: {pending_inv_count} (total Rs {float(pending_inv_total):,.2f})\n"
+            f"- Hot leads: {len(hot_leads)}\n\n"
+            f"Owner question: {req.query}\n"
+            f"Reply concisely in friendly Hinglish using ONLY the numbers above."
+        )
+        ai_answer = bot_ai.generate_with_gemini(
+            prompt,
+            lambda: "",
+        )
+        if ai_answer:
+            return schemas.AIQueryResponse(
+                query=req.query,
+                answer=ai_answer,
+                action_type="ai_gemini",
+                data_snapshot={
+                    "appointments": len(today_leads),
+                    "expiring_7d": len(expiring),
+                    "month_revenue": float(total_rev),
+                    "pending_invoices": pending_inv_count,
+                    "hot_leads": len(hot_leads),
+                }
+            )
+
+    return _ai_query_fallback(
+        q, current_user, today_leads, expiring, total_rev, trans_count,
+        pending_inv_count, pending_inv_total, hot_leads
+    )
 
 
 @router.get("/ai/insights", response_model=schemas.AIBusinessInsightsResponse)
@@ -126,6 +186,16 @@ def get_ai_business_insights(current_user: models.Gym = Depends(auth.get_current
     leads = db.query(models.Lead).filter(models.Lead.gym_id == current_user.id).all()
     hot_leads = [l for l in leads if l.status in ["booked", "completed"]]
 
+    cutoff_14d = datetime.now() - timedelta(days=14)
+    recent_attendance_rows = db.query(
+        models.Attendance.member_id,
+        func.count(models.Attendance.id)
+    ).filter(
+        models.Attendance.gym_id == current_user.id,
+        models.Attendance.check_in_time >= cutoff_14d
+    ).group_by(models.Attendance.member_id).all()
+    attendance_counts = {mid: cnt for mid, cnt in recent_attendance_rows}
+
     churn_risks = []
     for m in all_members:
         risk_score = 0
@@ -138,10 +208,7 @@ def get_ai_business_insights(current_user: models.Gym = Depends(auth.get_current
             risk_score += 80
             reasons.append("Membership already expired")
 
-        recent_checkins = db.query(models.Attendance).filter(
-            models.Attendance.member_id == m.id,
-            models.Attendance.check_in_time >= datetime.now() - timedelta(days=14)
-        ).count()
+        recent_checkins = attendance_counts.get(m.id, 0)
         if recent_checkins == 0:
             risk_score += 35
             reasons.append("Zero attendance in last 14 days")

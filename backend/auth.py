@@ -28,7 +28,7 @@ if not _raw_secret:
 
 SECRET_KEY = _raw_secret
 ALGORITHM = "HS256"
-ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24 * 30  # 30 Days persistent session
+ACCESS_TOKEN_EXPIRE_MINUTES = int(os.environ.get("ACCESS_TOKEN_EXPIRE_MINUTES", str(60 * 24 * 7)))  # 7 Days default
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login")
 
